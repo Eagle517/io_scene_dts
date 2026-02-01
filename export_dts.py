@@ -65,13 +65,14 @@ def add_vertex_influences(ob, armature, node_lookup, mesh, vert, vertex_index):
         weight_multiplier = 1 / total_weight
 
     for node, weight in influences:
-        mesh.influences.append((
-            vertex_index,
-            get_vertex_bone(mesh, node),
-            weight * weight_multiplier))
+        if node is not None:
+            mesh.influences.append((
+                vertex_index,
+                get_vertex_bone(mesh, node),
+                weight * weight_multiplier))
 
 def export_material(mat, shape):
-    # print("Exporting material", mat.name)
+    print("Exporting material", mat.name)
 
     material_index = len(shape.materials)
     flags = 0
@@ -111,7 +112,18 @@ def export_material(mat, shape):
 
     detail_scale = mat.torque_props.detail_map_scale
 
-    material = Material(name=undup_name(mat.name), flags=flags, detailScale=detail_scale)
+    mat_name = mat.name
+    try:
+        img_node = mat.node_tree.nodes['Principled BSDF'].inputs['Base Color'].links[0].from_node.inputs['Color'].links[0].from_node
+        if img_node.type == 'TEX_IMAGE':
+            img_split = os.path.splitext(img_node.image.name)
+            if len(img_split[1]) >= 1 and img_split[1][0] == '.':
+                mat_name = img_split[0]
+                print("    Material references image, overwriting name to", mat_name)
+    except:
+        pass
+
+    material = Material(name=undup_name(mat_name), flags=flags, detailScale=detail_scale)
     material.bl_mat = mat
 
     shape.materials.append(material)
@@ -219,12 +231,20 @@ def save_nodes(scene, shape, select_object):
 
     return node_lookup
 
-def save_meshes(scene, shape, node_lookup, select_object):
+def save_meshes(scene, shape, node_lookup, select_object, col_export_fix):
     scene_lods = {}
     scene_objects = {}
 
     auto_root_index = None
     bounds_ob = None
+
+    if col_export_fix:
+        lod_name = 'detail1000'
+        lod_size = 1000
+        lod_name_index, lod_name = shape.name_resolve(lod_name)
+        print("Creating LOD '{}' (size {})".format(lod_name, lod_size))
+        scene_lods[lod_name] = DetailLevel(name=lod_name_index, subshape=0, objectDetail=1000, size=lod_size)
+        shape.detail_levels.append(scene_lods[lod_name])
 
     for bobj in scene.objects:
         if bobj.type != "MESH":
@@ -233,6 +253,7 @@ def save_meshes(scene, shape, node_lookup, select_object):
         if select_object and not bobj.select_get():
             continue
 
+        print(bobj.name)
         if bobj.name.lower() == "bounds":
             if bounds_ob:
                 print("Warning: Multiple 'bounds' objects found - check capitalization")
@@ -414,6 +435,8 @@ def save(operator, context, filepath,
          blank_material=True,
          generate_texture="disabled",
          apply_modifiers=True,
+         col_export_fix=False,
+         export_sequences=True,
          debug_report=False):
     print("Exporting scene to DTS")
 
@@ -431,12 +454,31 @@ def save(operator, context, filepath,
 
     node_lookup = save_nodes(scene, shape, select_object)
     scene_lods, scene_objects, bounds_ob = save_meshes(
-        scene, shape, node_lookup, select_object)
+        scene, shape, node_lookup, select_object, col_export_fix)
 
     # If the shape is empty, add a detail level so it is valid
     if not shape.detail_levels:
         dl = DetailLevel(name=shape.name('detail1'), subshape=0, objectDetail=-1, size=1)
         shape.detail_levels.append(dl)
+
+    #billboard = DetailLevel(name=shape.name('detail100'), subshape=-1, objectDetail=0, size=0)
+    #numEquatorSteps = 4
+    #numPolarSteps = 0
+    #polarAngle = 3.14159/(float)(((numPolarSteps >> 1)<<1) + 5)
+    #dl = 32
+    #dim = 64
+    #includePoles = True
+
+    #props = 0
+    #props |= numEquatorSteps
+    #props |= (numPolarSteps>>1) << 7
+    #props |= (int((64.0 * polarAngle/(3.14159*0.5)))) << 13
+    #props |= dl<<19
+    #props |= dim<<23
+    #if includePoles:
+    #    props |= 1<<31
+    #billboard.objectDetail = props
+    #shape.detail_levels.append(billboard)
 
     # Put objects with transparent materials last
     # Note: If this plugin ever needs to do anything with objectstates,
@@ -611,6 +653,9 @@ def save(operator, context, filepath,
 
     # detail maps, have to do it after every material has been assigned an index
     for mat in shape.materials:
+        if not hasattr(mat, "bl_mat"):
+            continue
+
         bmat = mat.bl_mat
         detail_mat = bmat.torque_props.detail_map_mat
         if detail_mat != None and detail_mat in material_table:
@@ -624,141 +669,142 @@ def save(operator, context, filepath,
     # Figure out all the things
     compute_bounds(shape, bounds_ob)
 
-    sequences, sequence_flags = find_seqs(context.scene, select_marker)
+    if export_sequences == True:
+        sequences, sequence_flags = find_seqs(context.scene, select_marker)
 
-    for name, markers in sequences.items():
-        print("Exporting sequence", name)
+        for name, markers in sequences.items():
+            print("Exporting sequence", name)
 
-        if "start" not in markers:
-            return fail(operator, "Missing start marker for sequence '{}'".format(name))
+            if "start" not in markers:
+                return fail(operator, "Missing start marker for sequence '{}'".format(name))
 
-        if "end" not in markers:
-            return fail(operator, "Missing end marker for sequence '{}'".format(name))
+            if "end" not in markers:
+                return fail(operator, "Missing end marker for sequence '{}'".format(name))
 
-        frame_start = markers["start"].frame
-        frame_end = markers["end"].frame
-        frame_range = frame_end - frame_start + 1
+            frame_start = markers["start"].frame
+            frame_end = markers["end"].frame
+            frame_range = frame_end - frame_start + 1
 
-        seq = Sequence()
-        seq.nameIndex = shape.name(name)
-        seq.flags = Sequence.AlignedScale
-        seq.priority = 1
+            seq = Sequence()
+            seq.nameIndex = shape.name(name)
+            seq.flags = Sequence.AlignedScale
+            seq.priority = 1
 
-        seq.toolBegin = frame_start
-        seq.duration = frame_range * (context.scene.render.fps_base / context.scene.render.fps)
+            seq.toolBegin = frame_start
+            seq.duration = frame_range * (context.scene.render.fps_base / context.scene.render.fps)
 
-        if name in sequence_flags:
-            for part in sequence_flags[name]:
-                flag, *data = part.split(" ", 1)
-                if data: data = data[0]
+            if name in sequence_flags:
+                for part in sequence_flags[name]:
+                    flag, *data = part.split(" ", 1)
+                    if data: data = data[0]
 
-                if flag == "priority":
-                    seq.priority = int(data)
-                elif flag == "cyclic":
-                    seq.flags |= Sequence.Cyclic
-                elif flag == "blend":
-                    seq.flags |= Sequence.Blend
-                elif flag == "duration":
-                    seq.duration = float(data)
-                else:
-                    print("Warning: Unknown flag '{}' (used by sequence '{}')".format(flag, name))
+                    if flag == "priority":
+                        seq.priority = int(data)
+                    elif flag == "cyclic":
+                        seq.flags |= Sequence.Cyclic
+                    elif flag == "blend":
+                        seq.flags |= Sequence.Blend
+                    elif flag == "duration":
+                        seq.duration = float(data)
+                    else:
+                        print("Warning: Unknown flag '{}' (used by sequence '{}')".format(flag, name))
 
-        seq.numKeyframes = frame_range
-        seq.firstGroundFrame = len(shape.ground_translations)
-        seq.baseRotation = len(shape.node_rotations)
-        seq.baseTranslation = len(shape.node_translations)
-        seq.baseScale = len(shape.node_aligned_scales)
-        seq.baseObjectState = len(shape.objectstates)
-        seq.baseDecalState = len(shape.decalstates)
-        seq.firstTrigger = len(shape.triggers)
+            seq.numKeyframes = frame_range
+            seq.firstGroundFrame = len(shape.ground_translations)
+            seq.baseRotation = len(shape.node_rotations)
+            seq.baseTranslation = len(shape.node_translations)
+            seq.baseScale = len(shape.node_aligned_scales)
+            seq.baseObjectState = len(shape.objectstates)
+            seq.baseDecalState = len(shape.decalstates)
+            seq.firstTrigger = len(shape.triggers)
 
-        seq.rotationMatters = [False] * len(shape.nodes)
-        seq.translationMatters = [False] * len(shape.nodes)
-        seq.scaleMatters = [False] * len(shape.nodes)
-        seq.decalMatters = [False] * len(shape.nodes)
-        seq.iflMatters = [False] * len(shape.nodes)
-        seq.visMatters = [False] * len(shape.nodes)
-        seq.frameMatters = [False] * len(shape.nodes)
-        seq.matFrameMatters = [False] * len(shape.nodes)
+            seq.rotationMatters = [False] * len(shape.nodes)
+            seq.translationMatters = [False] * len(shape.nodes)
+            seq.scaleMatters = [False] * len(shape.nodes)
+            seq.decalMatters = [False] * len(shape.nodes)
+            seq.iflMatters = [False] * len(shape.nodes)
+            seq.visMatters = [False] * len(shape.nodes)
+            seq.frameMatters = [False] * len(shape.nodes)
+            seq.matFrameMatters = [False] * len(shape.nodes)
 
-        shape.sequences.append(seq)
+            shape.sequences.append(seq)
 
-        frame_indices = list(range(frame_start, frame_end + 1))
+            frame_indices = list(range(frame_start, frame_end + 1))
 
-        # Store all animation data so we don't need to frame_set all over the place
-        animation_data = {frame: {} for frame in frame_indices}
+            # Store all animation data so we don't need to frame_set all over the place
+            animation_data = {frame: {} for frame in frame_indices}
 
-        for frame in frame_indices:
-            scene.frame_set(frame)
+            for frame in frame_indices:
+                scene.frame_set(frame)
 
-            for node in shape.nodes:
-                if hasattr(node, "animation_data") == True and node.armature is not None:
+                for node in shape.nodes:
+                    if hasattr(node, "animation_data") == True and node.armature is not None:
+                        continue
+
+                    if hasattr(node, "bl_ob") == False or node.bl_ob is None:
+                        vis = 1.0
+                    else:
+                        vis = node.bl_ob.torque_vis_props.vis_value
+
+                    animation_data[frame][node] = node.matrix.decompose() + (vis,)
+
+            for ob in shape.nodes:
+                if hasattr(ob, "animation_data") == True and ob.armature is not None:
                     continue
 
-                if hasattr(node, "bl_ob") == False or node.bl_ob is None:
-                    vis = 1.0
-                else:
-                    vis = node.bl_ob.torque_vis_props.vis_value
+                # index = node_lookup[ob].index
+                index = ob.index
+                node = shape.nodes[index]
 
-                animation_data[frame][node] = node.matrix.decompose() + (vis,)
+                base_translation, base_rotation, _ = node.matrix.decompose()
+                base_scale = Vector((1.0, 1.0, 1.0))
 
-        for ob in shape.nodes:
-            if hasattr(ob, "animation_data") == True and ob.armature is not None:
-                continue
+                vis = 1.0
+                if hasattr(node, "bl_ob") == True and node.bl_ob is not None:
+                    vis = ob.bl_ob.get("torque_vis_props.vis_value", 1.0)
 
-            # index = node_lookup[ob].index
-            index = ob.index
-            node = shape.nodes[index]
+                base_object_state = ObjectState(vis, 0, 0)
 
-            base_translation, base_rotation, _ = node.matrix.decompose()
-            base_scale = Vector((1.0, 1.0, 1.0))
+                if hasattr(ob, "animation_data") == True and ob.animation_data is not None and ob.animation_data.action is not None:
+                    fcurves = ob.animation_data.action.fcurves
 
-            vis = 1.0
-            if hasattr(node, "bl_ob") == True and node.bl_ob is not None:
-                vis = ob.bl_ob.get("torque_vis_props.vis_value", 1.0)
+                    curves_rotation = array_from_fcurves_rotation(fcurves, ob)
+                    curves_translation = array_from_fcurves(fcurves, "location", 3)
+                    curves_scale = array_from_fcurves(fcurves, "scale", 3)
+                    curves_vis = array_from_fcurves(fcurves, "torque_vis_props.vis_value", 1)
 
-            base_object_state = ObjectState(vis, 0, 0)
+                    # Decide what matters by presence of f-curves
+                    if curves_rotation and fcurves_keyframe_in_range(curves_rotation, frame_start, frame_end):
+                        seq.rotationMatters[index] = True
 
-            if hasattr(ob, "animation_data") == True and ob.animation_data is not None and ob.animation_data.action is not None:
-                fcurves = ob.animation_data.action.fcurves
+                    if curves_translation and fcurves_keyframe_in_range(curves_translation, frame_start, frame_end):
+                        seq.translationMatters[index] = True
 
-                curves_rotation = array_from_fcurves_rotation(fcurves, ob)
-                curves_translation = array_from_fcurves(fcurves, "location", 3)
-                curves_scale = array_from_fcurves(fcurves, "scale", 3)
-                curves_vis = array_from_fcurves(fcurves, "torque_vis_props.vis_value", 1)
+                    if curves_scale and fcurves_keyframe_in_range(curves_scale, frame_start, frame_end):
+                        seq.scaleMatters[index] = True
 
-                # Decide what matters by presence of f-curves
-                if curves_rotation and fcurves_keyframe_in_range(curves_rotation, frame_start, frame_end):
-                    seq.rotationMatters[index] = True
+                    if curves_vis and fcurves_keyframe_in_range(curves_vis, frame_start, frame_end):
+                        seq.visMatters[index] = True
 
-                if curves_translation and fcurves_keyframe_in_range(curves_translation, frame_start, frame_end):
-                    seq.translationMatters[index] = True
+                    # Write the data where it matters
+                    for frame in frame_indices:
+                        translation, rotation, scale, vis = animation_data[frame][ob]
 
-                if curves_scale and fcurves_keyframe_in_range(curves_scale, frame_start, frame_end):
-                    seq.scaleMatters[index] = True
+                        if seq.translationMatters[index]:
+                            if seq.flags & Sequence.Blend:
+                                translation -= base_translation
+                            shape.node_translations.append(translation)
 
-                if curves_vis and fcurves_keyframe_in_range(curves_vis, frame_start, frame_end):
-                    seq.visMatters[index] = True
+                        if seq.rotationMatters[index]:
+                            if seq.flags & Sequence.Blend:
+                                rotation = base_rotation.inverted() @ rotation
+                            shape.node_rotations.append(rotation)
 
-                # Write the data where it matters
-                for frame in frame_indices:
-                    translation, rotation, scale, vis = animation_data[frame][ob]
+                        if seq.scaleMatters[index]:
+                            shape.node_aligned_scales.append(scale)
 
-                    if seq.translationMatters[index]:
-                        if seq.flags & Sequence.Blend:
-                            translation -= base_translation
-                        shape.node_translations.append(translation)
-
-                    if seq.rotationMatters[index]:
-                        if seq.flags & Sequence.Blend:
-                            rotation = base_rotation.inverted() @ rotation
-                        shape.node_rotations.append(rotation)
-
-                    if seq.scaleMatters[index]:
-                        shape.node_aligned_scales.append(scale)
-
-                    if seq.visMatters[index]:
-                        shape.objectstates.append(ObjectState(vis, frame, 0))
+                        if seq.visMatters[index]:
+                            shape.objectstates.append(ObjectState(vis, frame, 0))
 
     if debug_report:
         print("Writing debug report")

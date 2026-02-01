@@ -356,9 +356,11 @@ class Mesh:
                 self.read_standard_mesh(stream)
 
                 sz = stream.read32()
-                _ = [stream.read_vec3() for i in range(sz)]
-                _ = [stream.read_vec3() for i in range(sz)]
-                _ = [stream.read8() for i in range(sz)]
+                print('sz =', sz)
+                
+                self.verts = [stream.read_vec3() for i in range(sz)]
+                self.normals = [stream.read_vec3() for i in range(sz)]
+                self.enormals = [stream.read8() for i in range(sz)]
 
                 sz = stream.read32()
                 self.bones = [[None, None] for i in range(sz)]

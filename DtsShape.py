@@ -428,6 +428,8 @@ class DtsShape(object):
 		n_subshape = stream.read32()
 		n_ifl = stream.read32()
 
+		print('DTS Version: ', stream.dtsVersion)
+
 		if stream.dtsVersion < 22:
 			n_noderotation = stream.read32()
 			n_noderotation -= n_node

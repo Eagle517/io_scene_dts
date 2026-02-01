@@ -20,6 +20,10 @@ if "bpy" in locals():
         importlib.reload(export_dts)
     if "export_dsq" in locals():
         importlib.reload(export_dsq)
+    if "DtsShape" in locals():
+        importlib.reload(DtsShape)
+    if "DtsTypes" in locals():
+        importlib.reload(DtsTypes)
 
 is_developer = False
 try:
@@ -169,6 +173,18 @@ class ExportDTS(bpy.types.Operator, ExportHelper):
         description="Apply modifiers to meshes",
         default=True,
         )
+
+    col_export_fix: BoolProperty(
+        name="Pure Col Export",
+        description="Prevents cols from rendering by adding a LOD1000",
+        default=False,
+        )
+
+    export_sequences: BoolProperty(
+        name="Export Sequences",
+        description="Embed sequences into the DTS file",
+        default=True
+    )
 
     debug_report: BoolProperty(
         name="Write debug report",

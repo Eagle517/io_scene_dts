@@ -112,7 +112,16 @@ def create_bobj(context, dmesh, materials, shape, obj):
 
     indices_pass = index_pass()
 
+    print('------------------- Creating bobj for ', shape.names[obj.name], ' (', Mesh.TypeName[dmesh.get_type()], ') -------------------')
+
     for prim in dmesh.primitives:
+        # print('Primitive.Indexed    ? ', (prim.type & Primitive.Indexed != 0))
+        # print('Primitive.NoMaterial ? ', (prim.type & Primitive.NoMaterial != 0))
+        # print('Primitive.Strip      ? ', (prim.type & Primitive.Strip != 0))
+        # print('Primitive.Fan        ? ', (prim.type & Primitive.Fan != 0))
+        # print('Primitive.Triangles  ? ', (prim.type & Primitive.Triangles != 0))
+        # print('Primitive Mask       ? ', (prim.type))
+
         if prim.type & Primitive.Indexed:
             indices = dmesh.indices
         else:
@@ -525,9 +534,20 @@ def load(operator, context, filepath,
 
 def add_vertex_groups(mesh, ob, shape):
     for node, initial_transform in mesh.bones:
-        # TODO: Handle initial_transform
         if node != -1:
+            print('Creating vertex group', shape.names[shape.nodes[node].name])
             ob.vertex_groups.new(name=shape.names[shape.nodes[node].name])
+        else:
+            # Initial transform
+            ob.vertex_groups.new(name='__initial_transform__')
 
-    for vertex, bone, weight in mesh.influences:
-        ob.vertex_groups[bone].add((vertex,), weight, 'REPLACE')
+    num_vert_groups = len(ob.vertex_groups)
+    if num_vert_groups > 0:
+        for vertex, bone, weight in mesh.influences:
+            if bone < num_vert_groups:
+                print('Adding vertex to vertex group', ob.vertex_groups[bone].name)
+            else:
+                print('Vertex group at index', bone, 'does not exist, defaulting to group 0 -', ob.vertex_groups[0].name)
+                bone = 0
+
+            ob.vertex_groups[bone].add((vertex,), weight, 'REPLACE')
